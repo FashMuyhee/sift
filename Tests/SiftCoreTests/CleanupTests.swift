@@ -47,11 +47,13 @@ import Testing
     @Test func refusesProtectedPaths() {
         let home = "/Users/someone"
         for path in [home, home + "/Documents", home + "/Library", home + "/Code", "/System/Library",
-                     "/Applications/Xcode.app", home + "/Code/../Documents/x"] {
+                     "/Applications", "/Applications/Utilities", "/Applications/Xcode.app/Contents",
+                     home + "/Code/../Documents/x"] {
             #expect(CleanupSafety.refusal(for: path, home: home) != nil, "should refuse \(path)")
         }
         for path in [home + "/Code/app/node_modules", home + "/Library/Developer/Xcode/DerivedData/App-x",
-                     "/Library/Developer/CoreSimulator/Volumes/iOS"] {
+                     "/Library/Developer/CoreSimulator/Volumes/iOS", "/Applications/Slack.app",
+                     "/Applications/Utilities/Tool.app"] {
             #expect(CleanupSafety.refusal(for: path, home: home) == nil, "should allow \(path)")
         }
     }

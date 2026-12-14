@@ -13,6 +13,7 @@ var options = ScanOptions.standard
 if let threads = flag("threads") { options.threadCount = threads }
 let top = flag("top") ?? 12
 
+let watchSince = ChangeWatcher.now
 let result = DiskScanner(options: options).scanBlocking(path: path)
 let seconds = Double(result.duration.components.seconds)
     + Double(result.duration.components.attoseconds) / 1e18
@@ -51,5 +52,55 @@ if arguments.contains("--dev") {
         for target in targets {
             print("      \(target.bytes.formattedBytes.padding(toLength: 10, withPad: " ", startingAt: 0)) \(target.title) [\(target.maxRisk)] \(target.detail ?? "")")
         }
+    }
+}
+
+func pad(_ bytes: UInt64) -> String { bytes.formattedBytes.padding(toLength: 10, withPad: " ", startingAt: 0) }
+
+if arguments.contains("--apps") {
+    let inventory = AppInventory()
+    let start = ContinuousClock.now
+    let apps = inventory.apps(in: result)
+    let orphans = inventory.orphans(installed: apps, in: result)
+    print("\nApps (\(apps.count), \(ContinuousClock.now - start))")
+    for app in apps.prefix(top) {
+        print("  \(pad(app.totalBytes)) \(app.name) · app \(app.appBytes.formattedBytes), leftovers \(app.leftoverBytes.formattedBytes) in \(app.leftovers.count)")
+    }
+    print("\nLeftovers of removed apps (\(orphans.count))")
+    for orphan in orphans.prefix(top) {
+        print("  \(pad(orphan.bytes)) \(orphan.bundleID): \(orphan.leftovers.map(\.place).joined(separator: ", "))")
+    }
+}
+
+if arguments.contains("--dups") {
+    let start = ContinuousClock.now
+    let finder = DuplicateFinder()
+    let candidates = finder.candidates(in: result)
+    let sameSize = Dictionary(grouping: candidates) { $0.file.bytes }.values.filter { $0.count > 1 }
+    print("\nCandidates \(candidates.count), in same-size groups \(sameSize.reduce(0) { $0 + $1.count })")
+    let groups = finder.find(in: result)
+    let total = groups.reduce(0) { $0 + $1.reclaimableBytes }
+    print("\nDuplicates: \(groups.count) groups, \(total.formattedBytes) reclaimable (\(ContinuousClock.now - start))")
+    for group in groups.prefix(top) {
+        print("  \(pad(group.reclaimableBytes)) \(group.files.count)× \(group.name)")
+        for file in group.files { print("        \(file.path)") }
+    }
+}
+
+if let seconds = flag("watch") {
+    let watcher = ChangeWatcher(root: result.rootPath, since: watchSince)
+    watcher.start()
+    print("\nWatching for \(seconds) s…")
+    Thread.sleep(forTimeInterval: Double(seconds))
+    let changes = watcher.take()
+    watcher.stop()
+    let before = result.totalBytes
+    let start = ContinuousClock.now
+    if let patches = IncrementalScan.scan(changes, in: result, options: options) {
+        let updated = IncrementalScan.apply(patches, to: result, duration: ContinuousClock.now - start)
+        print("Refreshed \(changes.folders.count) folders (+\(changes.subtrees.count) subtrees) → \(patches.count) re-reads in \(ContinuousClock.now - start)")
+        print("Total \(before.formattedBytes) → \(updated.totalBytes.formattedBytes), \(updated.fileCount) files")
+    } else {
+        print("Needs a full scan (\(changes.count) changes, lost: \(changes.needsFullScan))")
     }
 }

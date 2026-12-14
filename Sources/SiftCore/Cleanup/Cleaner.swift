@@ -24,6 +24,29 @@ public enum CleanupMethod: Sendable, Equatable {
     }
 }
 
+/// Anything Sift can remove: a developer item, a duplicate copy, an app with its leftovers.
+public struct CleanupItem: Sendable, Identifiable {
+    public let id: String
+    public let title: String
+    public let bytes: UInt64
+    public let paths: [String]
+    public let method: CleanupMethod
+
+    public init(id: String, title: String, bytes: UInt64, paths: [String], method: CleanupMethod = .trash) {
+        self.id = id
+        self.title = title
+        self.bytes = bytes
+        self.paths = paths
+        self.method = method
+    }
+}
+
+extension DevTarget {
+    public var cleanupItem: CleanupItem {
+        CleanupItem(id: id, title: title, bytes: bytes, paths: paths, method: method)
+    }
+}
+
 /// What happened to one item in a cleanup.
 public struct CleanupEntry: Codable, Sendable, Identifiable {
     public enum Outcome: Codable, Sendable, Equatable {
@@ -85,13 +108,13 @@ public enum CleanupSafety {
             return "The path isn't a plain absolute path."
         }
 
-        let protected: Set<String> = [
+        let protected = ([
             "/", "/System", "/Library", "/Applications", "/Users", "/usr", "/bin", "/sbin", "/private", "/opt",
             home, home + "/Library", home + "/Documents", home + "/Desktop", home + "/Downloads",
             home + "/Pictures", home + "/Movies", home + "/Music", home + "/Applications",
             home + "/Library/Developer", home + "/Library/Android", home + "/Library/Android/sdk",
             home + "/Library/Application Support", home + "/Library/Caches", home + "/.android", home + "/.gradle",
-        ]
+        ] as Set<String>).union(AppLeftovers.libraryFolders.map { home + "/Library/" + $0 })
         if protected.contains(path) { return "Sift never removes this folder." }
 
         if path.hasPrefix(home + "/") {
@@ -100,6 +123,11 @@ public enum CleanupSafety {
             return nil
         }
         if path.hasPrefix("/Library/Developer/") { return nil }
+        // An app bundle directly in /Applications or one folder down (/Applications/Utilities).
+        if path.hasPrefix("/Applications/"), path.hasSuffix(".app"),
+           path.dropFirst("/Applications/".count).split(separator: "/").count <= 2 {
+            return nil
+        }
         return "Outside your home folder."
     }
 }
@@ -113,16 +141,20 @@ public struct Cleaner: Sendable {
     }
 
     /// Removes each item by its method. Blocking; call off the main thread.
-    public func clean(_ targets: [DevTarget], progress: @Sendable (Int, DevTarget) -> Void = { _, _ in }) -> CleanupRecord {
+    public func clean(_ items: [CleanupItem], progress: @Sendable (Int, CleanupItem) -> Void = { _, _ in }) -> CleanupRecord {
         var entries: [CleanupEntry] = []
-        for (index, target) in targets.enumerated() {
-            progress(index, target)
-            entries.append(clean(target))
+        for (index, item) in items.enumerated() {
+            progress(index, item)
+            entries.append(clean(item))
         }
         return CleanupRecord(id: UUID(), date: .now, entries: entries)
     }
 
-    private func clean(_ target: DevTarget) -> CleanupEntry {
+    public func clean(_ targets: [DevTarget]) -> CleanupRecord {
+        clean(targets.map(\.cleanupItem))
+    }
+
+    private func clean(_ target: CleanupItem) -> CleanupEntry {
         var entry = CleanupEntry(id: target.id, title: target.title, bytes: target.bytes,
                                  method: target.method.summary, moves: [], outcome: .removed)
         switch target.method {

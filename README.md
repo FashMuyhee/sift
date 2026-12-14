@@ -8,6 +8,7 @@ A native macOS storage analyzer and cleaner. Free, local, no telemetry.
 swift run Sift                      # dev run (Full Disk Access then belongs to your terminal)
 ./scripts/bundle.sh && open build/Sift.app
 swift run -c release sift-scan ~    # command-line scan / benchmark
+# flags: --dev  --apps  --dups  --watch=SECONDS  --top=N  --threads=N
 swift test
 ```
 
@@ -32,4 +33,4 @@ survives rebuilds. Without one the build is ad-hoc signed and macOS forgets the 
 2. **Guided home screen** ✅ Full Disk Access onboarding, disk card, categories and folders as pushed screens, largest files
 3. **Developer deep dive** ✅ Xcode, simulators, Android SDK and emulators, Gradle, node_modules, project build folders, package caches, Docker, editors; Regenerable / Review / Careful labels; selection and review sheet
 4. **Cleanup** ✅ move to Trash with Put Back and Delete from Trash, tool-owned removal (simctl, docker), path safety checks, undo log in Application Support, confirmation only for Careful or non-undoable items
-5. Duplicates, App Uninstaller, menu bar extra, incremental rescans via FSEvents
+5. **More tools** ✅ duplicates (size → partial hash → SHA-256, APFS clones count as free, projects and databases skipped), app uninstaller with leftovers and leftovers of removed apps, menu bar panel and Settings, incremental Rescan via FSEvents (~2 s instead of ~30 s)

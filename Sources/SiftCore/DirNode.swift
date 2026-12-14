@@ -27,7 +27,7 @@ public final class DirNode: @unchecked Sendable, Identifiable {
     }
 
     public let name: String
-    public unowned(unsafe) let parent: DirNode?
+    public internal(set) unowned(unsafe) var parent: DirNode?
 
     public internal(set) var children: [DirNode] = []
     public internal(set) var largeFiles: [FileEntry] = []

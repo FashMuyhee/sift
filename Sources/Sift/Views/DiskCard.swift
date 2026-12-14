@@ -1,3 +1,4 @@
+import AppKit
 import SiftCore
 import SwiftUI
 
@@ -58,9 +59,21 @@ struct DiskCard: View {
             .buttonStyle(.glassProminent)
             .controlSize(.extraLarge)
         case .finished:
-            Button("Rescan", systemImage: "arrow.clockwise") { model.startScan() }
-                .buttonStyle(.glass)
-                .controlSize(.extraLarge)
+            Button {
+                if NSEvent.modifierFlags.contains(.shift) { model.startScan() } else { model.rescan() }
+            } label: {
+                if model.refreshing {
+                    HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Refreshing") }
+                } else {
+                    Label("Rescan", systemImage: "arrow.clockwise")
+                }
+            }
+            .buttonStyle(.glass)
+            .controlSize(.extraLarge)
+            .disabled(model.refreshing)
+            .help(model.pendingChanges > 0
+                  ? "Re-reads only the \(model.pendingChanges.formatted()) folders that changed. Hold ⇧ for a full scan."
+                  : "Re-reads what changed since the scan.")
         }
     }
 
@@ -96,9 +109,18 @@ struct DiskCard: View {
             }
         case .finished:
             if let result = model.result {
-                Text(summary(result))
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+                HStack {
+                    Text(summary(result))
+                    Spacer()
+                    if model.pendingChanges > 0 && !model.refreshing {
+                        Label("\(model.pendingChanges.formatted()) folders changed", systemImage: "circle.fill")
+                            .symbolRenderingMode(.monochrome)
+                            .imageScale(.small)
+                            .contentTransition(.numericText())
+                    }
+                }
+                .font(.callout)
+                .foregroundStyle(.secondary)
             }
         }
     }

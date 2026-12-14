@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Observation
 import SiftCore
@@ -35,6 +36,27 @@ final class AppModel {
     /// Past cleanups, newest first (the undo log).
     private(set) var history: [CleanupRecord] = []
     private let log = CleanupLog()
+
+    // Phase 5
+    private(set) var apps: [InstalledApp] = []
+    private(set) var orphans: [OrphanGroup] = []
+
+    enum DuplicateSearch {
+        case idle
+        case searching(Double)
+        case found([DuplicateGroup])
+    }
+
+    private(set) var duplicateSearch = DuplicateSearch.idle
+    /// Groups whose extra copies are picked for removal.
+    var dupChosen: Set<String> = []
+    /// The copy each group keeps (group id → path).
+    var dupKeep: [String: String] = [:]
+
+    /// Folders changed since the last scan, as FSEvents reports them.
+    private(set) var pendingChanges = 0
+    private(set) var refreshing = false
+    private var watcher: ChangeWatcher?
 
     init() {
         history = log.load()
@@ -77,29 +99,186 @@ final class AppModel {
             }
         }
 
+        // Taken before the scan starts, so changes made while scanning are caught too.
+        let since = ChangeWatcher.now
+        watcher?.stop()
+        watcher = nil
+        pendingChanges = 0
+
         Task {
             let result = await scanner.scan(path: "/")
             poller.cancel()
-            let (breakdown, largest, developer) = await Task.detached(priority: .userInitiated) {
-                let developer = DeveloperAnalyzer(result: result).analyze()
-                var rules = CategoryRules()
-                rules.add(paths: developer.projectPaths, as: .developer)
-                return (StorageBreakdown.compute(for: result, rules: rules),
-                        result.root.largestFiles(limit: 30), developer)
-            }.value
+            let analysis = await Task.detached(priority: .userInitiated) { Self.analyze(result) }.value
             withAnimation(.smooth(duration: 0.5)) {
-                self.result = result
-                self.breakdown = breakdown
-                self.largestFiles = largest
-                self.developer = developer
-                self.developerIndex = Self.index(developer.targets)
-                self.devSelection = developer.defaultSelection
+                self.show(analysis, of: result, keepingSelection: false)
+                self.duplicateSearch = .idle
                 self.progress = scanner.progress.snapshot
-                self.lastScanDate = .now
                 self.phase = .finished
             }
             self.scanner = nil
+            if !result.wasCancelled { startWatching(since: since) }
         }
+    }
+
+    /// Everything worked out from a scan. Runs off the main actor.
+    private struct Analysis: Sendable {
+        let breakdown: StorageBreakdown
+        let largest: [LocatedFile]
+        let developer: DeveloperReport
+        let apps: [InstalledApp]
+        let orphans: [OrphanGroup]
+    }
+
+    nonisolated private static func analyze(_ result: ScanResult) -> Analysis {
+        let developer = DeveloperAnalyzer(result: result).analyze()
+        var rules = CategoryRules()
+        rules.add(paths: developer.projectPaths, as: .developer)
+        let inventory = AppInventory()
+        let apps = inventory.apps(in: result)
+        return Analysis(breakdown: StorageBreakdown.compute(for: result, rules: rules),
+                        largest: result.root.largestFiles(limit: 30), developer: developer,
+                        apps: apps, orphans: inventory.orphans(installed: apps, in: result))
+    }
+
+    private func show(_ analysis: Analysis, of result: ScanResult, keepingSelection: Bool) {
+        self.result = result
+        breakdown = analysis.breakdown
+        largestFiles = analysis.largest
+        developer = analysis.developer
+        developerIndex = Self.index(analysis.developer.targets)
+        if keepingSelection {
+            devSelection.formIntersection(analysis.developer.leaves.map(\.id))
+        } else {
+            devSelection = analysis.developer.defaultSelection
+        }
+        apps = analysis.apps
+        orphans = analysis.orphans
+        lastScanDate = .now
+        volume = VolumeInfo.of(path: "/")
+    }
+
+    // MARK: Fast rescans
+
+    private func startWatching(since: UInt64) {
+        guard UserDefaults.standard.object(forKey: "watchForChanges") as? Bool ?? true else { return }
+        let watcher = ChangeWatcher(since: since)
+        watcher.onChange = { [weak self] count in
+            Task { @MainActor in self?.pendingChanges = count }
+        }
+        watcher.start()
+        self.watcher = watcher
+    }
+
+    /// Re-reads only the folders that changed since the scan; falls back to a full scan
+    /// when Sift wasn't watching or FSEvents lost track.
+    func rescan() {
+        guard phase == .finished, let result, let watcher, !refreshing else { return startScan() }
+        if case .searching = duplicateSearch { return } // the search is reading the tree
+        let changes = watcher.take()
+        refreshing = true
+        Task {
+            let clock = ContinuousClock()
+            let start = clock.now
+            let patches = await Task.detached(priority: .userInitiated) { IncrementalScan.scan(changes, in: result) }.value
+            guard let patches else {
+                refreshing = false
+                return startScan()
+            }
+            let updated = IncrementalScan.apply(patches, to: result, duration: start.duration(to: clock.now))
+            let analysis = await Task.detached(priority: .userInitiated) { Self.analyze(updated) }.value
+            withAnimation(.smooth) {
+                show(analysis, of: updated, keepingSelection: true)
+                pruneMissingDuplicates()
+                pendingChanges = watcher.pending.count
+                refreshing = false
+            }
+        }
+    }
+
+    func refreshVolume() {
+        volume = VolumeInfo.of(path: "/")
+    }
+
+    func stopWatching() {
+        watcher?.stop()
+        watcher = nil
+        pendingChanges = 0
+    }
+
+    // MARK: Duplicates
+
+    func findDuplicates() {
+        guard let result, !refreshing else { return }
+        let megabytes = max(1, UserDefaults.standard.integer(forKey: "duplicateMinimumMB"))
+        let finder = DuplicateFinder(minimumBytes: UInt64(megabytes) << 20)
+        duplicateSearch = .searching(0)
+        Task {
+            let groups = await Task.detached(priority: .userInitiated) {
+                finder.find(in: result, progress: { fraction in
+                    Task { @MainActor in
+                        if case .searching = self.duplicateSearch { self.duplicateSearch = .searching(fraction) }
+                    }
+                })
+            }.value
+            dupKeep = Dictionary(uniqueKeysWithValues: groups.map { ($0.id, $0.files[0].path) })
+            dupChosen = Set(groups.map(\.id))
+            withAnimation(.smooth) { duplicateSearch = .found(groups) }
+        }
+    }
+
+    var duplicateGroups: [DuplicateGroup] {
+        if case .found(let groups) = duplicateSearch { groups } else { [] }
+    }
+
+    func duplicateGroup(_ id: String) -> DuplicateGroup? { duplicateGroups.first { $0.id == id } }
+
+    /// The copies that go: every copy but the kept one, in the chosen groups.
+    func duplicatesToRemove(in groups: [DuplicateGroup]? = nil) -> [DuplicateFile] {
+        (groups ?? duplicateGroups).filter { dupChosen.contains($0.id) }.flatMap { group in
+            group.files.filter { $0.path != dupKeep[group.id] }
+        }
+    }
+
+    func removeDuplicates() {
+        runCleanup(duplicatesToRemove().map {
+            CleanupItem(id: "dup:" + $0.path, title: $0.name, bytes: $0.privateBytes, paths: [$0.path])
+        })
+    }
+
+    private func pruneMissingDuplicates() {
+        guard case .found(let groups) = duplicateSearch else { return }
+        let fm = FileManager.default
+        prune(groups) { fm.fileExists(atPath: $0.path) }
+    }
+
+    private func prune(_ groups: [DuplicateGroup], keeping keep: (DuplicateFile) -> Bool) {
+        let updated = groups.compactMap { group -> DuplicateGroup? in
+            let left = group.files.filter(keep)
+            guard left.count > 1 else { return nil }
+            if !left.contains(where: { $0.path == dupKeep[group.id] }) { dupKeep[group.id] = left[0].path }
+            return group.keeping(left)
+        }
+        duplicateSearch = .found(updated)
+    }
+
+    // MARK: Apps
+
+    func app(at path: String) -> InstalledApp? { apps.first { $0.path == path } }
+
+    func isRunning(_ app: InstalledApp) -> Bool {
+        !NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID).isEmpty
+    }
+
+    func quit(_ app: InstalledApp) {
+        NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID).forEach { $0.terminate() }
+    }
+
+    func uninstall(_ app: InstalledApp, leftovers: Set<String>) {
+        runCleanup([app.cleanupItem(includingLeftovers: leftovers)])
+    }
+
+    func removeOrphans(_ groups: [OrphanGroup]) {
+        runCleanup(groups.map(\.cleanupItem))
     }
 
     func cancelScan() {
@@ -142,8 +321,13 @@ final class AppModel {
     }
 
     func runCleanup() {
-        let targets = removableSelection.sorted { $0.bytes > $1.bytes }
+        runCleanup(removableSelection.sorted { $0.bytes > $1.bytes }.map(\.cleanupItem))
+    }
+
+    /// Removes any items and shows progress and the result in the cleanup sheet.
+    func runCleanup(_ targets: [CleanupItem]) {
         guard !targets.isEmpty else { return }
+        showingReview = true
         cleanupState = .running(done: 0, total: targets.count, current: targets[0].title)
         Task {
             let record = await Task.detached(priority: .userInitiated) {
@@ -165,6 +349,11 @@ final class AppModel {
             developerIndex = Self.index(updated.targets)
         }
         devSelection.subtract(removed)
+        if case .found(let groups) = duplicateSearch {
+            prune(groups) { !removed.contains("dup:" + $0.path) }
+        }
+        apps.removeAll { removed.contains("app:" + $0.path) }
+        orphans.removeAll { removed.contains("orphan:" + $0.bundleID) }
         store(record)
         volume = VolumeInfo.of(path: "/")
         withAnimation(.smooth) { cleanupState = .finished(record) }
@@ -232,6 +421,11 @@ enum Route: Hashable {
     case developer
     case devGroup(DevGroup)
     case devTarget(String)
+    case duplicates
+    case duplicateGroup(String)
+    case apps
+    case app(String)
+    case orphans
 }
 
 /// A folder pushed onto the navigation stack. DirNode is a class, so identity is the key.

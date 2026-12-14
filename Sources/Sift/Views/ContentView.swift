@@ -39,6 +39,8 @@ struct HomeView: View {
                             DeveloperSpotlight(report: developer)
                                 .transition(.move(edge: .bottom).combined(with: .opacity))
                         }
+                        MoreTools()
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
                         RecentCleanups()
                         CategoryList(breakdown: breakdown)
                             .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -59,6 +61,11 @@ struct HomeView: View {
                 case .developer: DeveloperView()
                 case .devGroup(let group): DevGroupView(group: group)
                 case .devTarget(let id): DevTargetView(id: id)
+                case .duplicates: DuplicatesView()
+                case .duplicateGroup(let id): DuplicateGroupView(id: id)
+                case .apps: AppsView()
+                case .app(let path): AppDetailView(path: path)
+                case .orphans: OrphansView()
                 }
             }
         }
