@@ -1,3 +1,5 @@
+<img src="Support/AppIcon.png" width="128" alt="Sift app icon">
+
 # Sift
 
 A native macOS storage analyzer and cleaner. Free, local, no telemetry.
@@ -34,3 +36,7 @@ survives rebuilds. Without one the build is ad-hoc signed and macOS forgets the 
 3. **Developer deep dive** ✅ Xcode, simulators, Android SDK and emulators, Gradle, node_modules, project build folders, package caches, Docker, editors; Regenerable / Review / Careful labels; selection and review sheet
 4. **Cleanup** ✅ move to Trash with Put Back and Delete from Trash, tool-owned removal (simctl, docker), path safety checks, undo log in Application Support, confirmation only for Careful or non-undoable items
 5. **More tools** ✅ duplicates (size → partial hash → SHA-256, APFS clones count as free, projects and databases skipped), app uninstaller with leftovers and leftovers of removed apps, menu bar panel and Settings, incremental Rescan via FSEvents (~2 s instead of ~30 s)
+
+## License
+
+MIT. See [LICENSE](LICENSE). The app icon is drawn by `scripts/make-icon.swift`; rerun it to regenerate `Support/AppIcon.png`.

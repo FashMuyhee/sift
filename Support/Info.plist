@@ -8,6 +8,8 @@
 	<string>Sift</string>
 	<key>CFBundleIdentifier</key>
 	<string>app.sift.Sift</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<key>CFBundleExecutable</key>
 	<string>Sift</string>
 	<key>CFBundlePackageType</key>
