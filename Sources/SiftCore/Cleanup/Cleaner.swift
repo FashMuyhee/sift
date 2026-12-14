@@ -1,0 +1,239 @@
+import Foundation
+
+/// How an item is removed.
+public enum CleanupMethod: Sendable, Equatable {
+    /// Moved to the Trash: can be put back until the Trash is emptied.
+    case trash
+    /// Removed by the tool that owns it (e.g. `xcrun simctl delete`). Cannot be put back.
+    case tool(executable: String, arguments: [String])
+    /// A command run through the login shell, so tools on the user's PATH are found.
+    case shell(String)
+    /// Sift does not remove it; the text says where to do it.
+    case manual(String)
+
+    public var canPutBack: Bool { self == .trash }
+
+    public var summary: String {
+        switch self {
+        case .trash: "Moves to the Trash"
+        case .tool(_, let arguments) where arguments.first == "simctl": "Deleted by Xcode's simulator tool"
+        case .tool(let executable, _): "Removed by \((executable as NSString).lastPathComponent)"
+        case .shell(let command): "Runs \(command)"
+        case .manual(let text): text
+        }
+    }
+}
+
+/// What happened to one item in a cleanup.
+public struct CleanupEntry: Codable, Sendable, Identifiable {
+    public enum Outcome: Codable, Sendable, Equatable {
+        case removed
+        case failed(String)
+        case skipped(String)
+        case restored
+        case purged
+    }
+
+    /// Where a path went in the Trash.
+    public struct Move: Codable, Sendable, Equatable {
+        public let original: String
+        public let trashed: String
+    }
+
+    public let id: String
+    public let title: String
+    public let bytes: UInt64
+    public let method: String
+    public var moves: [Move]
+    public var outcome: Outcome
+}
+
+/// One cleanup run, kept in the undo log.
+public struct CleanupRecord: Codable, Sendable, Identifiable {
+    public let id: UUID
+    public let date: Date
+    public var entries: [CleanupEntry]
+
+    /// Items moved to the Trash and still there.
+    public var inTrash: [CleanupEntry] {
+        entries.filter { $0.outcome == .removed && !$0.moves.isEmpty }
+    }
+
+    public var trashBytes: UInt64 { inTrash.reduce(0) { $0 + $1.bytes } }
+
+    /// Items their own tool removed (no Trash involved).
+    public var removedByTools: [CleanupEntry] {
+        entries.filter { $0.outcome == .removed && $0.moves.isEmpty }
+    }
+
+    public var failures: [CleanupEntry] {
+        entries.filter { if case .failed = $0.outcome { true } else { false } }
+    }
+
+    public var removedBytes: UInt64 {
+        entries.filter { $0.outcome == .removed || $0.outcome == .purged }.reduce(0) { $0 + $1.bytes }
+    }
+}
+
+/// Paths Sift refuses to touch, whatever a rule says.
+public enum CleanupSafety {
+    /// Why a path must not be removed, or nil when it may be.
+    public static func refusal(for path: String, home: String) -> String? {
+        // No ".", ".." or "//" tricks. (standardizingPath would also rewrite /private/var → /var.)
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false).dropFirst()
+        guard path.hasPrefix("/"), !parts.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else {
+            return "The path isn't a plain absolute path."
+        }
+
+        let protected: Set<String> = [
+            "/", "/System", "/Library", "/Applications", "/Users", "/usr", "/bin", "/sbin", "/private", "/opt",
+            home, home + "/Library", home + "/Documents", home + "/Desktop", home + "/Downloads",
+            home + "/Pictures", home + "/Movies", home + "/Music", home + "/Applications",
+            home + "/Library/Developer", home + "/Library/Android", home + "/Library/Android/sdk",
+            home + "/Library/Application Support", home + "/Library/Caches", home + "/.android", home + "/.gradle",
+        ]
+        if protected.contains(path) { return "Sift never removes this folder." }
+
+        if path.hasPrefix(home + "/") {
+            let depth = path.dropFirst(home.count + 1).split(separator: "/").count
+            if depth < 2 { return "Too close to the top of your home folder." }
+            return nil
+        }
+        if path.hasPrefix("/Library/Developer/") { return nil }
+        return "Outside your home folder."
+    }
+}
+
+/// Removes developer items and undoes removals.
+public struct Cleaner: Sendable {
+    let home: String
+
+    public init(home: String = NSHomeDirectory()) {
+        self.home = home
+    }
+
+    /// Removes each item by its method. Blocking; call off the main thread.
+    public func clean(_ targets: [DevTarget], progress: @Sendable (Int, DevTarget) -> Void = { _, _ in }) -> CleanupRecord {
+        var entries: [CleanupEntry] = []
+        for (index, target) in targets.enumerated() {
+            progress(index, target)
+            entries.append(clean(target))
+        }
+        return CleanupRecord(id: UUID(), date: .now, entries: entries)
+    }
+
+    private func clean(_ target: DevTarget) -> CleanupEntry {
+        var entry = CleanupEntry(id: target.id, title: target.title, bytes: target.bytes,
+                                 method: target.method.summary, moves: [], outcome: .removed)
+        switch target.method {
+        case .manual(let text):
+            entry.outcome = .skipped(text)
+
+        case .tool(let executable, let arguments):
+            let result = Shell.execute(executable, arguments)
+            entry.outcome = result.status == 0 ? .removed : .failed(result.message)
+
+        case .shell(let command):
+            let result = Shell.execute("/bin/zsh", ["-lc", command])
+            entry.outcome = result.status == 0 ? .removed : .failed(result.message)
+
+        case .trash:
+            var problems: [String] = []
+            var present = 0
+            for path in target.paths {
+                var info = stat()
+                guard lstat(path, &info) == 0 else { continue } // already gone: nothing to do
+                present += 1
+                if let reason = CleanupSafety.refusal(for: path, home: home) {
+                    problems.append("\((path as NSString).lastPathComponent): \(reason)")
+                    continue
+                }
+                do {
+                    var landed: NSURL?
+                    try FileManager.default.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: &landed)
+                    if let landed = landed?.path {
+                        entry.moves.append(.init(original: path, trashed: landed))
+                    }
+                } catch {
+                    problems.append("\((path as NSString).lastPathComponent): \(error.localizedDescription)")
+                }
+            }
+            if present == 0 {
+                entry.outcome = .skipped("Already gone.")
+            } else if !problems.isEmpty {
+                entry.outcome = .failed(problems.joined(separator: "\n"))
+            }
+        }
+        return entry
+    }
+
+    /// Moves everything still in the Trash back where it was.
+    public func putBack(_ record: CleanupRecord) -> CleanupRecord {
+        var record = record
+        let fm = FileManager.default
+        for index in record.entries.indices where !record.entries[index].moves.isEmpty {
+            var restoredAll = true
+            for move in record.entries[index].moves {
+                guard fm.fileExists(atPath: move.trashed), !fm.fileExists(atPath: move.original) else {
+                    restoredAll = false
+                    continue
+                }
+                do {
+                    try fm.createDirectory(atPath: (move.original as NSString).deletingLastPathComponent,
+                                           withIntermediateDirectories: true)
+                    try fm.moveItem(atPath: move.trashed, toPath: move.original)
+                } catch {
+                    restoredAll = false
+                }
+            }
+            record.entries[index].outcome = restoredAll
+                ? .restored
+                : .failed("Some items were no longer in the Trash, or their place was taken.")
+        }
+        return record
+    }
+
+    /// Permanently deletes this run's items from the Trash. Cannot be undone.
+    public func deletePermanently(_ record: CleanupRecord) -> CleanupRecord {
+        var record = record
+        let fm = FileManager.default
+        let trash = (try? fm.url(for: .trashDirectory, in: .userDomainMask, appropriateFor: nil, create: false))?.path
+        for index in record.entries.indices where record.entries[index].outcome == .removed {
+            for move in record.entries[index].moves {
+                // Only ever delete inside the Trash.
+                guard let trash, move.trashed.hasPrefix(trash + "/") else { continue }
+                try? fm.removeItem(atPath: move.trashed)
+            }
+            if !record.entries[index].moves.isEmpty {
+                record.entries[index].outcome = .purged
+            }
+        }
+        return record
+    }
+}
+
+/// Saved cleanup runs, newest first, in Application Support.
+public struct CleanupLog: Sendable {
+    public let url: URL
+    public static let keep = 30
+
+    public init(url: URL = CleanupLog.standardURL) {
+        self.url = url
+    }
+
+    public static var standardURL: URL {
+        URL.applicationSupportDirectory.appending(path: "Sift/cleanups.json")
+    }
+
+    public func load() -> [CleanupRecord] {
+        guard let data = try? Data(contentsOf: url) else { return [] }
+        return (try? JSONDecoder().decode([CleanupRecord].self, from: data)) ?? []
+    }
+
+    public func save(_ records: [CleanupRecord]) {
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if let data = try? JSONEncoder().encode(Array(records.prefix(Self.keep))) {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+}

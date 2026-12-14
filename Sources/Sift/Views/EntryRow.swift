@@ -1,0 +1,132 @@
+import QuickLook
+import SiftCore
+import SwiftUI
+
+/// One file or folder with its real Finder icon, size and share bar.
+/// Folders open in Sift; everything can be revealed in Finder, previewed or copied.
+struct EntryRow: View {
+    let name: String
+    let path: String
+    let detail: String?
+    let bytes: UInt64
+    let fraction: Double
+    let tint: Color
+    /// Set for folders Sift can open.
+    let folder: DirNode?
+
+    @Environment(AppModel.self) private var model
+    @State private var hovering = false
+    @State private var preview: URL?
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(nsImage: Finder.icon(path))
+                .resizable()
+                .frame(width: 28, height: 28)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(name).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 8)
+                    Text(bytes.formattedBytes).monospacedDigit().foregroundStyle(.secondary)
+                }
+                if let detail {
+                    Text(detail).font(.caption).foregroundStyle(.tertiary)
+                        .lineLimit(1).truncationMode(.middle)
+                }
+                ProportionBar(fraction: fraction, color: tint.opacity(0.8))
+            }
+            HStack(spacing: 2) {
+                Button("Show in Finder", systemImage: "magnifyingglass") { Finder.reveal(path) }
+                if folder != nil {
+                    Image(systemName: "chevron.right").foregroundStyle(.tertiary).padding(.leading, 4)
+                }
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            .opacity(hovering || folder != nil ? 1 : 0)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .contentShape(.rect)
+        .background(hovering ? Color.primary.opacity(0.05) : .clear, in: .rect(cornerRadius: 12, style: .continuous))
+        .onHover { hovering = $0 }
+        .onTapGesture { open() }
+        .contextMenu {
+            if folder != nil { Button("Open in Sift") { open() } }
+            Button("Show in Finder") { Finder.reveal(path) }
+            Button("Quick Look") { preview = URL(fileURLWithPath: path) }
+            Divider()
+            Button("Copy Path") { Finder.copy(path) }
+        }
+        .quickLookPreview($preview)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(folder != nil ? .isButton : [])
+    }
+
+    private func open() {
+        if let folder {
+            model.path.append(.folder(FolderRoute(node: folder)))
+        } else {
+            preview = URL(fileURLWithPath: path)
+        }
+    }
+}
+
+extension EntryRow {
+    /// A folder listed under a category.
+    init(item: CategoryItem, categoryBytes: UInt64, tint: Color) {
+        let path = item.node.path
+        self.init(
+            name: item.node.name,
+            path: path,
+            detail: item.isWholeFolder
+                ? Finder.display((path as NSString).deletingLastPathComponent)
+                : "Files directly in \(Finder.display(path))",
+            bytes: item.bytes,
+            fraction: Double(item.bytes) / Double(max(categoryBytes, 1)),
+            tint: tint,
+            folder: item.node
+        )
+    }
+}
+
+/// Kept for call sites that list category items.
+typealias ItemRow = EntryRow
+
+/// The biggest single files anywhere on the disk.
+struct LargestFiles: View {
+    let files: [LocatedFile]
+    @State private var limit = 10
+
+    var body: some View {
+        if let biggest = files.first?.file.bytes {
+            VStack(alignment: .leading, spacing: 10) {
+                SectionHeader(title: "Largest files", detail: "Single files that take the most room.")
+                VStack(spacing: 2) {
+                    ForEach(files.prefix(limit), id: \.path) { located in
+                        EntryRow(
+                            name: located.file.name,
+                            path: located.path,
+                            detail: "\(Finder.display(located.directory.path)) · \(located.file.modified.formatted(.relative(presentation: .named)))",
+                            bytes: located.file.bytes,
+                            fraction: Double(located.file.bytes) / Double(biggest),
+                            tint: StorageCategory(kind: located.file.kind).color,
+                            folder: nil
+                        )
+                    }
+                    if files.count > limit {
+                        Button("Show \(files.count - limit) More") { withAnimation(.snappy) { limit = files.count } }
+                            .buttonStyle(.link)
+                            .padding(.vertical, 8)
+                    }
+                }
+                .padding(8)
+                .background(.background.secondary, in: .rect(cornerRadius: 24, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(.separator.opacity(0.6), lineWidth: 0.5)
+                }
+            }
+        }
+    }
+}
