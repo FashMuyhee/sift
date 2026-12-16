@@ -86,7 +86,8 @@ struct NavigationRow<Trailing: View>: View {
     let color: Color
     let title: String
     let subtitle: String?
-    let bytes: UInt64
+    /// nil shows no size, for rows with nothing measured yet.
+    let bytes: UInt64?
     /// Share of the whole shown as a bar; nil hides the bar.
     let fraction: Double?
     /// nil makes the row informational only.
@@ -106,7 +107,9 @@ struct NavigationRow<Trailing: View>: View {
                         Text(title).font(.headline).lineLimit(1)
                         Spacer(minLength: 8)
                         trailing
-                        Text(bytes.formattedBytes).font(.headline.monospacedDigit())
+                        if let bytes {
+                            Text(bytes.formattedBytes).font(.headline.monospacedDigit())
+                        }
                     }
                     if let subtitle {
                         Text(subtitle).font(.callout).foregroundStyle(.secondary).lineLimit(2)
@@ -134,7 +137,7 @@ struct NavigationRow<Trailing: View>: View {
 }
 
 extension NavigationRow where Trailing == EmptyView {
-    init(symbol: String, color: Color, title: String, subtitle: String?, bytes: UInt64,
+    init(symbol: String, color: Color, title: String, subtitle: String?, bytes: UInt64?,
          fraction: Double?, action: (() -> Void)?) {
         self.init(symbol: symbol, color: color, title: title, subtitle: subtitle, bytes: bytes,
                   fraction: fraction, action: action) { EmptyView() }

@@ -6,6 +6,7 @@ import SwiftUI
 
 struct DuplicatesView: View {
     @Environment(AppModel.self) private var model
+    @AppStorage("duplicateMinimumMB") private var minimumMB = 1
 
     var body: some View {
         let groups = model.duplicateGroups
@@ -14,7 +15,7 @@ struct DuplicatesView: View {
             VStack(alignment: .leading, spacing: 22) {
                 ScreenHeader(symbol: "doc.on.doc.fill", color: .teal, title: "Duplicates",
                              subtitle: "Identical files in your own folders",
-                             bytes: leaving.reduce(0) { $0 + $1.privateBytes },
+                             bytes: groups.isEmpty ? nil : leaving.reduce(0) { $0 + $1.privateBytes },
                              caption: groups.isEmpty ? "" : "\(leaving.count) extra copies selected")
                 switch model.duplicateSearch {
                 case .idle:
@@ -26,10 +27,11 @@ struct DuplicatesView: View {
                         Text("Files with the same size are compared by their first and last bytes, then in full.")
                             .font(.callout).foregroundStyle(.secondary)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .card()
                 case .found(let groups) where groups.isEmpty:
                     ContentUnavailableView("No duplicates", systemImage: "checkmark.seal",
-                                           description: Text("Every file 1 MB or larger in your folders is one of a kind."))
+                                           description: Text("Every file \(max(1, minimumMB)) MB or larger in your folders is one of a kind."))
                         .card()
                 case .found(let groups):
                     VStack(alignment: .leading, spacing: 10) {
@@ -46,16 +48,18 @@ struct DuplicatesView: View {
         }
         .navigationTitle("Duplicates")
         .toolbar {
-            ToolbarSpacer(.flexible)
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    model.removeDuplicates()
-                } label: {
-                    Label("Move \(leaving.count) to Trash", systemImage: "trash").labelStyle(.titleAndIcon)
+            if !groups.isEmpty {
+                ToolbarSpacer(.flexible)
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        model.removeDuplicates()
+                    } label: {
+                        Label("Move \(leaving.count) to Trash", systemImage: "trash").labelStyle(.titleAndIcon)
+                    }
+                    .buttonStyle(.glassProminent)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(leaving.isEmpty)
                 }
-                .buttonStyle(.glassProminent)
-                .keyboardShortcut(.return, modifiers: .command)
-                .disabled(leaving.isEmpty)
             }
         }
     }
@@ -63,12 +67,13 @@ struct DuplicatesView: View {
 
 private struct DuplicateIntro: View {
     @Environment(AppModel.self) private var model
+    @AppStorage("duplicateMinimumMB") private var minimumMB = 1
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Find files you have more than once").font(.title3.bold())
             VStack(alignment: .leading, spacing: 8) {
-                Label("Reads files of 1 MB or more in your home folder.", systemImage: "magnifyingglass")
+                Label("Reads files of \(max(1, minimumMB)) MB or more in your home folder.", systemImage: "magnifyingglass")
                 Label("Leaves out ~/Library, apps, photo libraries, code projects and databases.", systemImage: "lock.shield")
                 Label("Counts only space you'd get back: APFS copies that share their data free nothing.", systemImage: "externaldrive")
             }
@@ -78,6 +83,7 @@ private struct DuplicateIntro: View {
                 .controlSize(.large)
                 .disabled(model.refreshing)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .card()
     }
 }
@@ -141,9 +147,14 @@ struct DuplicateGroupView: View {
                         }
                         Spacer()
                     }
-                    Toggle("Move the extra copies to the Trash", isOn: chosen)
-                        .toggleStyle(.switch)
-                        .card()
+                    HStack {
+                        Text("Move the extra copies to the Trash")
+                        Spacer(minLength: 12)
+                        Toggle("Move the extra copies to the Trash", isOn: chosen)
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                    }
+                    .card()
                     VStack(alignment: .leading, spacing: 10) {
                         SectionHeader(title: "Copies", detail: "Pick the one to keep. The others go to the Trash.")
                         VStack(spacing: 0) {
@@ -175,10 +186,11 @@ struct DuplicateGroupView: View {
             .buttonStyle(.borderless)
             .accessibilityLabel(kept ? "Kept" : "Keep this copy")
             VStack(alignment: .leading, spacing: 3) {
-                Text(Finder.display((file.path as NSString).deletingLastPathComponent))
-                    .font(.headline).lineLimit(1).truncationMode(.head)
-                Text("Modified \(file.modified.formatted(date: .abbreviated, time: .shortened))")
-                    .font(.callout).foregroundStyle(.secondary)
+                // Copies often share a folder ("Report.pdf", "Report 2.pdf"), so lead with the name.
+                Text((file.path as NSString).lastPathComponent)
+                    .font(.headline).lineLimit(1).truncationMode(.middle)
+                Text("\(Finder.display((file.path as NSString).deletingLastPathComponent)) · modified \(file.modified.formatted(date: .abbreviated, time: .shortened))")
+                    .font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
             }
             Spacer(minLength: 8)
             if kept {

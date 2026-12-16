@@ -53,6 +53,11 @@ final class AppModel {
     /// The copy each group keeps (group id → path).
     var dupKeep: [String: String] = [:]
 
+    /// Files and folders ticked on category and folder screens.
+    var picked = PathSelection()
+    /// Moved to the Trash since the scan. Hidden from lists until a rescan catches up.
+    private(set) var trashedPaths: Set<String> = []
+
     /// Folders changed since the last scan, as FSEvents reports them.
     private(set) var pendingChanges = 0
     private(set) var refreshing = false
@@ -85,6 +90,8 @@ final class AppModel {
         refreshAccess()
         volume = VolumeInfo.of(path: "/")
         path = []
+        picked.removeAll()
+        trashedPaths = []
 
         let scanner = DiskScanner()
         self.scanner = scanner
@@ -195,6 +202,16 @@ final class AppModel {
         }
     }
 
+    /// Brings sizes up to date after Sift itself changed the disk. Waits for FSEvents (1 s latency)
+    /// to report the change; without the watcher the lists just hide what was trashed.
+    private func refreshSoon() {
+        guard watcher != nil else { return }
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            rescan()
+        }
+    }
+
     func refreshVolume() {
         volume = VolumeInfo.of(path: "/")
     }
@@ -237,6 +254,10 @@ final class AppModel {
         (groups ?? duplicateGroups).filter { dupChosen.contains($0.id) }.flatMap { group in
             group.files.filter { $0.path != dupKeep[group.id] }
         }
+    }
+
+    func removePicked() {
+        runCleanup(picked.items)
     }
 
     func removeDuplicates() {
@@ -354,6 +375,13 @@ final class AppModel {
         }
         apps.removeAll { removed.contains("app:" + $0.path) }
         orphans.removeAll { removed.contains("orphan:" + $0.bundleID) }
+        let trashed = removed.filter { $0.hasPrefix(PathSelection.idPrefix) }
+            .map { String($0.dropFirst(PathSelection.idPrefix.count)) }
+        if !trashed.isEmpty {
+            picked.remove(trashed)
+            trashedPaths.formUnion(trashed)
+            refreshSoon()
+        }
         store(record)
         volume = VolumeInfo.of(path: "/")
         withAnimation(.smooth) { cleanupState = .finished(record) }
@@ -363,6 +391,11 @@ final class AppModel {
         Task {
             let updated = await Task.detached { Cleaner().putBack(record) }.value
             self.store(updated)
+            let restored = updated.entries.filter { $0.outcome == .restored }.flatMap(\.moves).map(\.original)
+            if !restored.isEmpty {
+                trashedPaths.subtract(restored)
+                refreshSoon()
+            }
             if case .finished(let shown) = cleanupState, shown.id == record.id {
                 cleanupState = .finished(updated)
             }

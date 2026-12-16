@@ -9,7 +9,11 @@ struct CategoryView: View {
     @State private var limit = 40
 
     private var bytes: UInt64 { model.breakdown?[category] ?? 0 }
-    private var items: [CategoryItem] { model.breakdown?.items[category] ?? [] }
+    private var items: [CategoryItem] {
+        (model.breakdown?.items[category] ?? []).filter { !model.trashedPaths.contains($0.node.path) }
+    }
+    /// Items in the Trash are already on their way out.
+    private var selectable: Bool { category != .trash }
 
     var body: some View {
         ScrollView {
@@ -23,10 +27,18 @@ struct CategoryView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 10) {
-                    SectionHeader(title: "Folders", detail: "Open a folder to see inside it.")
+                    HStack(alignment: .bottom) {
+                        SectionHeader(title: "Folders", detail: selectable
+                                      ? "Tick a folder to move it to the Trash, or open it to see inside."
+                                      : "Open a folder to see inside it.")
+                        Spacer()
+                        if category == .caches, !wholeFolders.isEmpty {
+                            Button(allPicked ? "Deselect All" : "Select All") { toggleAll() }
+                        }
+                    }
                     VStack(spacing: 2) {
                         ForEach(items.prefix(limit)) { item in
-                            EntryRow(item: item, categoryBytes: bytes, tint: category.color)
+                            EntryRow(item: item, categoryBytes: bytes, tint: category.color, selectable: selectable)
                         }
                         if items.count > limit {
                             Button("Show \(items.count - limit) More") { limit = items.count }
@@ -40,6 +52,25 @@ struct CategoryView: View {
             .screenLayout()
         }
         .navigationTitle(category.title)
+        .modifier(PickedToolbar())
+    }
+
+    /// Rows that can be picked: whole folders Sift is allowed to remove.
+    private var wholeFolders: [CategoryItem] {
+        items.filter { $0.isWholeFolder && CleanupSafety.refusal(for: $0.node.path, home: NSHomeDirectory()) == nil }
+    }
+
+    private var allPicked: Bool {
+        wholeFolders.allSatisfy { model.picked.contains($0.node.path) || model.picked.covers($0.node.path) }
+    }
+
+    private func toggleAll() {
+        let pick = !allPicked
+        withAnimation(.snappy) {
+            for item in wholeFolders where model.picked.contains(item.node.path) != pick && !model.picked.covers(item.node.path) {
+                model.picked.toggle(item.node.path, bytes: item.bytes)
+            }
+        }
     }
 
     private var shareCaption: String {
@@ -55,7 +86,8 @@ struct ScreenHeader: View {
     let color: Color
     let title: String
     let subtitle: String
-    let bytes: UInt64
+    /// nil hides the figure, for screens with nothing measured yet.
+    let bytes: UInt64?
     let caption: String
 
     var body: some View {
@@ -68,9 +100,11 @@ struct ScreenHeader: View {
             }
             Spacer(minLength: 16)
             VStack(alignment: .trailing, spacing: 2) {
-                Text(bytes.formattedBytes)
-                    .font(.system(size: 34, weight: .bold, design: .rounded))
-                    .contentTransition(.numericText())
+                if let bytes {
+                    Text(bytes.formattedBytes)
+                        .font(.system(size: 34, weight: .bold, design: .rounded))
+                        .contentTransition(.numericText())
+                }
                 if !caption.isEmpty {
                     Text(caption).foregroundStyle(.secondary)
                 }

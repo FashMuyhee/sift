@@ -3,6 +3,7 @@ import SwiftUI
 
 /// Inside one folder: subfolders and big files, largest first, each with its share.
 struct FolderView: View {
+    @Environment(AppModel.self) private var model
     let node: DirNode
 
     var body: some View {
@@ -18,7 +19,8 @@ struct FolderView: View {
                             bytes: entry.bytes,
                             fraction: Double(entry.bytes) / Double(max(node.totalBytes, 1)),
                             tint: entry.tint,
-                            folder: entry.folder
+                            folder: entry.folder,
+                            selectable: true
                         )
                     }
                     if smallFiles.count > 0 {
@@ -37,6 +39,7 @@ struct FolderView: View {
             .frame(maxWidth: .infinity)
         }
         .navigationTitle(node.name)
+        .modifier(PickedToolbar())
         .toolbar {
             ToolbarItem {
                 Button("Show in Finder", systemImage: "folder") { Finder.reveal(node.path) }
@@ -93,7 +96,7 @@ struct FolderView: View {
                   detail: file.modified.formatted(.relative(presentation: .named)),
                   bytes: file.bytes, tint: StorageCategory(kind: file.kind).color, folder: nil)
         }
-        return (folders + files).sorted { $0.bytes > $1.bytes }
+        return (folders + files).filter { !model.trashedPaths.contains($0.path) }.sorted { $0.bytes > $1.bytes }
     }
 
     /// Files under the large-file threshold are only counted, not listed.

@@ -23,7 +23,8 @@ struct AppsView: View {
 
                 if !model.orphans.isEmpty {
                     NavigationRow(symbol: "shippingbox", color: .gray, title: "Leftovers from removed apps",
-                                  subtitle: "\(model.orphans.count) apps you deleted left data behind",
+                                  subtitle: model.orphans.count == 1 ? "1 app you deleted left data behind"
+                                      : "\(model.orphans.count) apps you deleted left data behind",
                                   bytes: model.orphans.reduce(0) { $0 + $1.bytes }, fraction: nil) {
                         model.path.append(.orphans)
                     }
@@ -237,52 +238,62 @@ struct OrphansView: View {
             VStack(alignment: .leading, spacing: 22) {
                 ScreenHeader(symbol: "shippingbox.fill", color: .gray, title: "Leftovers",
                              subtitle: "Data from apps that are no longer on this Mac",
-                             bytes: model.orphans.reduce(0) { $0 + $1.bytes },
-                             caption: "\(picked.reduce(0) { $0 + $1.bytes }.formattedBytes) selected")
-                Label("Nothing is ticked for you: an app installed somewhere Sift can't see may still use this data.",
-                      systemImage: "info.circle")
-                    .foregroundStyle(.secondary)
-                VStack(spacing: 0) {
-                    ForEach(model.orphans) { group in
-                        HStack(spacing: 12) {
-                            Toggle("Select \(group.bundleID)", isOn: Binding {
-                                chosen.contains(group.id)
-                            } set: { on in
-                                if on { chosen.insert(group.id) } else { chosen.remove(group.id) }
-                            })
-                            .toggleStyle(.checkbox)
-                            .labelsHidden()
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(group.bundleID).font(.headline.monospaced()).lineLimit(1)
-                                Text(group.leftovers.map(\.place).joined(separator: ", "))
-                                    .font(.callout).foregroundStyle(.secondary)
+                             bytes: model.orphans.isEmpty ? nil : model.orphans.reduce(0) { $0 + $1.bytes },
+                             caption: picked.isEmpty ? "None selected"
+                                 : "\(picked.reduce(0) { $0 + $1.bytes }.formattedBytes) selected")
+                if model.orphans.isEmpty {
+                    ContentUnavailableView("No leftovers", systemImage: "checkmark.circle",
+                                           description: Text("Nothing is left from apps you removed."))
+                        .frame(maxWidth: .infinity)
+                        .card()
+                } else {
+                    Label("Nothing is ticked for you: an app installed somewhere Sift can't see may still use this data.",
+                          systemImage: "info.circle")
+                        .foregroundStyle(.secondary)
+                    VStack(spacing: 0) {
+                        ForEach(model.orphans) { group in
+                            HStack(spacing: 12) {
+                                Toggle("Select \(group.bundleID)", isOn: Binding {
+                                    chosen.contains(group.id)
+                                } set: { on in
+                                    if on { chosen.insert(group.id) } else { chosen.remove(group.id) }
+                                })
+                                .toggleStyle(.checkbox)
+                                .labelsHidden()
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(group.bundleID).font(.headline.monospaced()).lineLimit(1)
+                                    Text(group.leftovers.map(\.place).joined(separator: ", "))
+                                        .font(.callout).foregroundStyle(.secondary)
+                                }
+                                Spacer(minLength: 8)
+                                Text(group.bytes.formattedBytes).monospacedDigit()
+                                Button("Show in Finder", systemImage: "magnifyingglass") {
+                                    Finder.reveal(group.leftovers[0].path)
+                                }
+                                .labelStyle(.iconOnly).buttonStyle(.borderless)
                             }
-                            Spacer(minLength: 8)
-                            Text(group.bytes.formattedBytes).monospacedDigit()
-                            Button("Show in Finder", systemImage: "magnifyingglass") {
-                                Finder.reveal(group.leftovers[0].path)
-                            }
-                            .labelStyle(.iconOnly).buttonStyle(.borderless)
+                            .padding(12)
                         }
-                        .padding(12)
                     }
+                    .listPanel()
                 }
-                .listPanel()
             }
             .screenLayout()
         }
         .navigationTitle("Leftovers")
         .toolbar {
-            ToolbarSpacer(.flexible)
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    model.removeOrphans(picked)
-                    chosen = []
-                } label: {
-                    Label("Move \(picked.count) to Trash", systemImage: "trash").labelStyle(.titleAndIcon)
+            if !model.orphans.isEmpty {
+                ToolbarSpacer(.flexible)
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        model.removeOrphans(picked)
+                        chosen = []
+                    } label: {
+                        Label("Move \(picked.count) to Trash", systemImage: "trash").labelStyle(.titleAndIcon)
+                    }
+                    .buttonStyle(.glassProminent)
+                    .disabled(picked.isEmpty)
                 }
-                .buttonStyle(.glassProminent)
-                .disabled(picked.isEmpty)
             }
         }
     }
@@ -313,8 +324,10 @@ struct MoreTools: View {
         }
     }
 
-    private var duplicateBytes: UInt64 {
-        model.duplicateGroups.reduce(0) { $0 + $1.reclaimableBytes }
+    /// No figure until a search has found something to measure.
+    private var duplicateBytes: UInt64? {
+        guard case .found = model.duplicateSearch else { return nil }
+        return model.duplicateGroups.reduce(0) { $0 + $1.reclaimableBytes }
     }
 
     private var duplicateSubtitle: String {

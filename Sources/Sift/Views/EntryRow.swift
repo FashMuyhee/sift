@@ -13,6 +13,8 @@ struct EntryRow: View {
     let tint: Color
     /// Set for folders Sift can open.
     let folder: DirNode?
+    /// Shows a checkbox that picks the row for the Trash.
+    var selectable = false
 
     @Environment(AppModel.self) private var model
     @State private var hovering = false
@@ -20,22 +22,33 @@ struct EntryRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(nsImage: Finder.icon(path))
-                .resizable()
-                .frame(width: 28, height: 28)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(name).lineLimit(1).truncationMode(.middle)
-                    Spacer(minLength: 8)
-                    Text(bytes.formattedBytes).monospacedDigit().foregroundStyle(.secondary)
+            if selectable { checkbox }
+            // A real button, not a tap gesture: it takes the first click in an inactive window,
+            // and VoiceOver gets "open" and "tick" as two separate controls.
+            Button(action: open) {
+                HStack(spacing: 12) {
+                    Image(nsImage: Finder.icon(path))
+                        .resizable()
+                        .frame(width: 28, height: 28)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(name).lineLimit(1).truncationMode(.middle)
+                            Spacer(minLength: 8)
+                            Text(bytes.formattedBytes).monospacedDigit().foregroundStyle(.secondary)
+                        }
+                        if let detail {
+                            Text(detail).font(.caption).foregroundStyle(.tertiary)
+                                .lineLimit(1).truncationMode(.middle)
+                        }
+                        ProportionBar(fraction: fraction, color: tint.opacity(0.8))
+                    }
                 }
-                if let detail {
-                    Text(detail).font(.caption).foregroundStyle(.tertiary)
-                        .lineLimit(1).truncationMode(.middle)
-                }
-                ProportionBar(fraction: fraction, color: tint.opacity(0.8))
+                .contentShape(.rect)
             }
+            .buttonStyle(.plain)
+            .accessibilityElement(children: .combine)
+            .accessibilityHint(folder != nil ? "Opens the folder" : "Shows a preview")
             HStack(spacing: 2) {
                 Button("Show in Finder", systemImage: "magnifyingglass") { Finder.reveal(path) }
                 if folder != nil {
@@ -49,19 +62,42 @@ struct EntryRow: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
         .contentShape(.rect)
-        .background(hovering ? Color.primary.opacity(0.05) : .clear, in: .rect(cornerRadius: 12, style: .continuous))
+        .background(rowFill, in: .rect(cornerRadius: 12, style: .continuous))
         .onHover { hovering = $0 }
-        .onTapGesture { open() }
         .contextMenu {
             if folder != nil { Button("Open in Sift") { open() } }
+            if selectable, refusal == nil, !covered {
+                Button(picked ? "Don't Move to Trash" : "Pick for Trash") { model.picked.toggle(path, bytes: bytes) }
+            }
             Button("Show in Finder") { Finder.reveal(path) }
             Button("Quick Look") { preview = URL(fileURLWithPath: path) }
             Divider()
             Button("Copy Path") { Finder.copy(path) }
         }
         .quickLookPreview($preview)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(folder != nil ? .isButton : [])
+        .accessibilityElement(children: .contain)
+    }
+
+    private var picked: Bool { model.picked.contains(path) }
+    /// Picked through a folder above it.
+    private var covered: Bool { model.picked.covers(path) }
+    private var refusal: String? { CleanupSafety.refusal(for: path, home: NSHomeDirectory()) }
+
+    private var rowFill: Color {
+        if selectable, picked || covered { return Color.accentColor.opacity(hovering ? 0.14 : 0.09) }
+        return hovering ? Color.primary.opacity(0.05) : .clear
+    }
+
+    private var checkbox: some View {
+        Toggle("Move \(name) to the Trash", isOn: Binding {
+            picked || covered
+        } set: { _ in
+            model.picked.toggle(path, bytes: bytes)
+        })
+        .toggleStyle(.checkbox)
+        .labelsHidden()
+        .disabled(refusal != nil || covered)
+        .help(refusal ?? (covered ? "Goes with the folder it's in." : "Move to the Trash"))
     }
 
     private func open() {
@@ -75,7 +111,7 @@ struct EntryRow: View {
 
 extension EntryRow {
     /// A folder listed under a category.
-    init(item: CategoryItem, categoryBytes: UInt64, tint: Color) {
+    init(item: CategoryItem, categoryBytes: UInt64, tint: Color, selectable: Bool = false) {
         let path = item.node.path
         self.init(
             name: item.node.name,
@@ -86,8 +122,37 @@ extension EntryRow {
             bytes: item.bytes,
             fraction: Double(item.bytes) / Double(max(categoryBytes, 1)),
             tint: tint,
-            folder: item.node
+            folder: item.node,
+            // "Files directly in" rows stand for part of a folder: picking the path would take all of it.
+            selectable: selectable && item.isWholeFolder
         )
+    }
+}
+
+/// The Trash button for whatever is picked, on category and folder screens.
+struct PickedToolbar: ViewModifier {
+    @Environment(AppModel.self) private var model
+
+    func body(content: Content) -> some View {
+        content.toolbar {
+            if !model.picked.isEmpty {
+                ToolbarSpacer(.flexible)
+                ToolbarItem {
+                    Button("Deselect All") { withAnimation(.snappy) { model.picked.removeAll() } }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        model.removePicked()
+                    } label: {
+                        Label("Move \(model.picked.count) to Trash · \(model.picked.totalBytes.formattedBytes)",
+                              systemImage: "trash")
+                            .labelStyle(.titleAndIcon)
+                    }
+                    .buttonStyle(.glassProminent)
+                    .keyboardShortcut(.return, modifiers: .command)
+                }
+            }
+        }
     }
 }
 

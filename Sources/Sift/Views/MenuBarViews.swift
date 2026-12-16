@@ -40,7 +40,11 @@ struct MenuBarPanel: View {
 
             Divider()
             HStack {
-                Text(status).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(status).lineLimit(1)
+                    if let changes { Text(changes).lineLimit(1) }
+                }
+                .font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button(model.phase == .finished ? "Rescan" : "Scan") {
                     model.phase == .finished ? model.rescan() : model.startScan()
@@ -70,9 +74,13 @@ struct MenuBarPanel: View {
         if model.phase == .scanning { return "Scanning…" }
         if model.refreshing { return "Refreshing…" }
         guard let date = model.lastScanDate else { return "Not scanned yet" }
-        var text = "Scanned " + date.formatted(.relative(presentation: .named))
-        if model.pendingChanges > 0 { text += " · \(model.pendingChanges.formatted()) folders changed" }
-        return text
+        return "Scanned " + date.formatted(.relative(presentation: .named))
+    }
+
+    /// On its own line: next to the scan time it no longer fits the panel.
+    private var changes: String? {
+        guard model.phase == .finished, !model.refreshing, model.pendingChanges > 0 else { return nil }
+        return model.pendingChanges == 1 ? "1 folder changed" : "\(model.pendingChanges.formatted()) folders changed"
     }
 
     private var duplicateText: String {
