@@ -61,6 +61,14 @@ final class AppModel {
     /// Goes up whenever the tree changes in place, so screens holding a `DirNode` redraw.
     private(set) var treeVersion = 0
 
+    enum EmptyTrashState {
+        case idle
+        case emptying
+        case done(EmptyTrashResult)
+    }
+
+    private(set) var emptyTrashState = EmptyTrashState.idle
+
     /// Folders changed since the last scan, as FSEvents reports them.
     private(set) var pendingChanges = 0
     private(set) var refreshing = false
@@ -95,6 +103,7 @@ final class AppModel {
         path = []
         picked.removeAll()
         trashed = [:]
+        emptyTrashState = .idle
 
         let scanner = DiskScanner()
         self.scanner = scanner
@@ -411,6 +420,28 @@ final class AppModel {
         store(record)
         volume = VolumeInfo.of(path: "/")
         withAnimation(.smooth) { cleanupState = .finished(record) }
+    }
+
+    /// Permanently deletes what's in the Trash. The caller confirms first: this can't be undone.
+    func emptyTrash() {
+        if case .emptying = emptyTrashState { return }
+        emptyTrashState = .emptying
+        let records = history
+        Task {
+            let (result, updated) = await Task.detached(priority: .userInitiated) {
+                let cleaner = Cleaner()
+                let result = cleaner.emptyTrash()
+                return (result, records.map(cleaner.forgetEmptied))
+            }.value
+            history = updated
+            log.save(history)
+            if result.removedItems > 0, let folder = Cleaner.trashFolder {
+                trashed[folder] = result.removedBytes
+                refreshSoon()
+            }
+            volume = VolumeInfo.of(path: "/")
+            withAnimation(.smooth) { emptyTrashState = .done(result) }
+        }
     }
 
     func putBack(_ record: CleanupRecord) {

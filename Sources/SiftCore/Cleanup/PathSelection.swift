@@ -22,11 +22,17 @@ public struct PathSelection: Sendable, Equatable {
     public mutating func toggle(_ path: String, bytes size: UInt64) {
         if bytes[path] != nil {
             bytes[path] = nil
-        } else if !covers(path) {
-            // The folder now stands for anything picked inside it.
-            bytes = bytes.filter { !$0.key.hasPrefix(path + "/") }
-            bytes[path] = size
+        } else {
+            pick(path, bytes: size)
         }
+    }
+
+    /// Picks the path unless it is already picked, itself or through a folder above it.
+    public mutating func pick(_ path: String, bytes size: UInt64) {
+        guard bytes[path] == nil, !covers(path) else { return }
+        // The folder now stands for anything picked inside it.
+        bytes = bytes.filter { !$0.key.hasPrefix(path + "/") }
+        bytes[path] = size
     }
 
     public mutating func remove(_ paths: some Sequence<String>) {

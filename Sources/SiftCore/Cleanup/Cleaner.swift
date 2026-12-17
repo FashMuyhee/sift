@@ -244,6 +244,83 @@ public struct Cleaner: Sendable {
     }
 }
 
+// MARK: - Emptying the Trash
+
+/// What emptying the Trash did.
+public struct EmptyTrashResult: Sendable, Equatable {
+    public let removedItems: Int
+    public let removedBytes: UInt64
+    /// Names of items that could not be deleted, with the reason.
+    public let failures: [String]
+}
+
+extension Cleaner {
+    /// The current user's Trash folder.
+    public static var trashFolder: String? {
+        (try? FileManager.default.url(for: .trashDirectory, in: .userDomainMask, appropriateFor: nil, create: false))?.path
+    }
+
+    /// Permanently deletes everything directly inside the Trash folder. Cannot be undone.
+    /// Only acts on a folder named `.Trash`, so a wrong path can never wipe anything else.
+    public func emptyTrash(at folder: String? = Cleaner.trashFolder) -> EmptyTrashResult {
+        guard let folder, (folder as NSString).lastPathComponent == ".Trash" else {
+            return EmptyTrashResult(removedItems: 0, removedBytes: 0, failures: ["Couldn't find the Trash."])
+        }
+        let fm = FileManager.default
+        let names: [String]
+        do {
+            names = try fm.contentsOfDirectory(atPath: folder)
+        } catch {
+            return EmptyTrashResult(removedItems: 0, removedBytes: 0, failures: [error.localizedDescription])
+        }
+        var removed = 0
+        var bytes: UInt64 = 0
+        var failures: [String] = []
+        for name in names where name != ".DS_Store" {
+            let path = folder + "/" + name
+            let size = Self.allocatedSize(path)
+            do {
+                try fm.removeItem(atPath: path)
+                removed += 1
+                bytes += size
+            } catch {
+                failures.append("\(name): \(error.localizedDescription)")
+            }
+        }
+        try? fm.removeItem(atPath: folder + "/.DS_Store")
+        return EmptyTrashResult(removedItems: removed, removedBytes: bytes, failures: failures)
+    }
+
+    /// Marks entries whose items are no longer in the Trash as deleted, so Put Back isn't offered.
+    public func forgetEmptied(_ record: CleanupRecord) -> CleanupRecord {
+        var record = record
+        let fm = FileManager.default
+        for index in record.entries.indices where record.entries[index].outcome == .removed {
+            let moves = record.entries[index].moves
+            if !moves.isEmpty, moves.allSatisfy({ !fm.fileExists(atPath: $0.trashed) }) {
+                record.entries[index].outcome = .purged
+            }
+        }
+        return record
+    }
+
+    /// Space a file or folder takes on disk.
+    static func allocatedSize(_ path: String) -> UInt64 {
+        let url = URL(fileURLWithPath: path)
+        let keys: Set<URLResourceKey> = [.totalFileAllocatedSizeKey, .isDirectoryKey, .isSymbolicLinkKey]
+        guard let values = try? url.resourceValues(forKeys: keys) else { return 0 }
+        if values.isDirectory != true || values.isSymbolicLink == true {
+            return UInt64(values.totalFileAllocatedSize ?? 0)
+        }
+        var total: UInt64 = 0
+        let walker = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.totalFileAllocatedSizeKey])
+        while let item = walker?.nextObject() as? URL {
+            total += UInt64((try? item.resourceValues(forKeys: [.totalFileAllocatedSizeKey]))?.totalFileAllocatedSize ?? 0)
+        }
+        return total
+    }
+}
+
 /// Saved cleanup runs, newest first, in Application Support.
 public struct CleanupLog: Sendable {
     public let url: URL

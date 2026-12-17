@@ -22,18 +22,22 @@ struct CategoryView: View {
                              subtitle: category.blurb, bytes: bytes,
                              caption: shareCaption)
 
+                if category == .trash {
+                    EmptyTrashCard(bytes: bytes)
+                }
+
                 if category == .developer, let developer = model.developer, developer.totalBytes > 0 {
                     DeveloperSpotlight(report: developer)
                 }
 
                 VStack(alignment: .leading, spacing: 10) {
-                    HStack(alignment: .bottom) {
-                        SectionHeader(title: "Folders", detail: selectable
-                                      ? "Tick a folder to move it to the Trash, or open it to see inside."
-                                      : "Open a folder to see inside it.")
-                        Spacer()
-                        if category == .caches, !wholeFolders.isEmpty {
-                            Button(allPicked ? "Deselect All" : "Select All") { toggleAll() }
+                    SectionHeaderBar(title: "Folders", detail: selectable
+                                     ? "Tick a folder to move it to the Trash, or open it to see inside."
+                                     : "Open a folder to see inside it.") {
+                        if selectable {
+                            // Only rows on screen: "Show More" rows join once shown.
+                            PickAllButtons(candidates: items.prefix(limit).filter(\.isWholeFolder)
+                                .map { PickCandidate(path: $0.node.path, bytes: $0.bytes) })
                         }
                     }
                     VStack(spacing: 2) {
@@ -53,24 +57,6 @@ struct CategoryView: View {
         }
         .navigationTitle(category.title)
         .modifier(PickedToolbar())
-    }
-
-    /// Rows that can be picked: whole folders Sift is allowed to remove.
-    private var wholeFolders: [CategoryItem] {
-        items.filter { $0.isWholeFolder && CleanupSafety.refusal(for: $0.node.path, home: NSHomeDirectory()) == nil }
-    }
-
-    private var allPicked: Bool {
-        wholeFolders.allSatisfy { model.picked.contains($0.node.path) || model.picked.covers($0.node.path) }
-    }
-
-    private func toggleAll() {
-        let pick = !allPicked
-        withAnimation(.snappy) {
-            for item in wholeFolders where model.picked.contains(item.node.path) != pick && !model.picked.covers(item.node.path) {
-                model.picked.toggle(item.node.path, bytes: item.bytes)
-            }
-        }
     }
 
     private var shareCaption: String {
@@ -111,5 +97,66 @@ struct ScreenHeader: View {
             }
         }
         .padding(.horizontal, 6)
+    }
+}
+
+/// Top of the Trash screen: empties it for good, after asking.
+struct EmptyTrashCard: View {
+    @Environment(AppModel.self) private var model
+    /// What the scan counted in the Trash.
+    let bytes: UInt64
+    @State private var confirming = false
+
+    var body: some View {
+        HStack(spacing: 14) {
+            SymbolTile(symbol: "trash.fill", color: .red, size: 38)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.headline)
+                Text(detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 12)
+            if case .emptying = model.emptyTrashState {
+                ProgressView().controlSize(.small)
+            }
+            Button("Empty Trash…", role: .destructive) { confirming = true }
+                .buttonStyle(.glassProminent)
+                .tint(.red)
+                .controlSize(.large)
+                .disabled(isEmpty || isEmptying)
+        }
+        .card()
+        .confirmationDialog("Empty the Trash?", isPresented: $confirming) {
+            Button("Empty Trash", role: .destructive) { model.emptyTrash() }
+        } message: {
+            Text("\(bytes.formattedBytes) in the Trash will be deleted for good. You can't undo this, and Put Back stops working for these items.")
+        }
+    }
+
+    private var isEmptying: Bool {
+        if case .emptying = model.emptyTrashState { true } else { false }
+    }
+
+    private var isEmpty: Bool {
+        if case .done(let result) = model.emptyTrashState, result.failures.isEmpty { return true }
+        return bytes == 0
+    }
+
+    private var title: String {
+        switch model.emptyTrashState {
+        case .idle: bytes == 0 ? "The Trash is empty" : "Empty the Trash"
+        case .emptying: "Emptying the Trash…"
+        case .done(let result) where result.failures.isEmpty:
+            "Trash emptied · \(result.removedBytes.formattedBytes) freed"
+        case .done(let result): "\(result.failures.count) items couldn't be deleted"
+        }
+    }
+
+    private var detail: String {
+        switch model.emptyTrashState {
+        case .done(let result) where !result.failures.isEmpty:
+            result.failures.prefix(3).joined(separator: "\n")
+        case .done: "The space is free now."
+        default: "Deletes everything in the Trash for good. Items can't be put back afterwards."
+        }
     }
 }

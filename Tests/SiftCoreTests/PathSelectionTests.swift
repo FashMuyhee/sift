@@ -45,4 +45,14 @@ struct PathSelectionTests {
         #expect(selection.items.first?.id == PathSelection.id(for: "/u/b"))
         #expect(selection.items.first?.title == "b")
     }
+
+    @Test func pickingIsIdempotentAndSkipsCoveredPaths() {
+        var selection = PathSelection()
+        selection.pick("/u/c/app", bytes: 100)
+        selection.pick("/u/c/app", bytes: 100)
+        selection.pick("/u/c/app/inner", bytes: 40)
+
+        #expect(selection.count == 1)
+        #expect(selection.totalBytes == 100)
+    }
 }

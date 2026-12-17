@@ -54,6 +54,7 @@ struct HomeView: View {
                 .frame(maxWidth: .infinity)
             }
             .navigationTitle("Sift")
+            .modifier(PickedToolbar())
             .navigationDestination(for: Route.self) { route in
                 switch route {
                 case .category(let category): CategoryView(category: category)

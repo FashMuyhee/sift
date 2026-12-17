@@ -179,3 +179,63 @@ enum Finder {
         (path as NSString).abbreviatingWithTildeInPath
     }
 }
+
+/// Select All and Deselect All side by side, over one list of checkboxes.
+/// Each greys out when it would change nothing.
+struct SelectAllButtons: View {
+    let allSelected: Bool
+    let noneSelected: Bool
+    let selectAll: () -> Void
+    let deselectAll: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button("Select All") { withAnimation(.snappy) { selectAll() } }
+                .disabled(allSelected)
+            Button("Deselect All") { withAnimation(.snappy) { deselectAll() } }
+                .disabled(noneSelected)
+        }
+        .fixedSize()
+    }
+}
+
+/// A file or folder a list can pick for the Trash.
+struct PickCandidate {
+    let path: String
+    let bytes: UInt64
+}
+
+/// The pair for a list of files and folders. Leaves out paths Sift won't remove and
+/// paths already going with a ticked folder above them.
+struct PickAllButtons: View {
+    @Environment(AppModel.self) private var model
+    let candidates: [PickCandidate]
+
+    var body: some View {
+        let home = NSHomeDirectory()
+        let eligible = candidates.filter {
+            CleanupSafety.refusal(for: $0.path, home: home) == nil && !model.picked.covers($0.path)
+        }
+        SelectAllButtons(
+            allSelected: eligible.allSatisfy { model.picked.contains($0.path) },
+            noneSelected: !eligible.contains { model.picked.contains($0.path) },
+            selectAll: { for item in eligible { model.picked.pick(item.path, bytes: item.bytes) } },
+            deselectAll: { model.picked.remove(eligible.map(\.path)) }
+        )
+    }
+}
+
+/// A section title with controls on the right.
+struct SectionHeaderBar<Trailing: View>: View {
+    let title: String
+    let detail: String
+    @ViewBuilder var trailing: Trailing
+
+    var body: some View {
+        HStack(alignment: .bottom, spacing: 12) {
+            SectionHeader(title: title, detail: detail)
+            Spacer(minLength: 12)
+            trailing
+        }
+    }
+}

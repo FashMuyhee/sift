@@ -123,8 +123,14 @@ struct AppDetailView: View {
                     uninstallCard(app, bytes: bytes, chosen: chosen)
                     if !app.leftovers.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
-                            SectionHeader(title: "Data it keeps",
-                                          detail: "Settings, caches and documents saved in your Library. Untick anything you want to keep.")
+                            let all = Set(app.leftovers.map(\.path))
+                            SectionHeaderBar(title: "Data it keeps",
+                                             detail: "Settings, caches and documents saved in your Library. Untick anything you want to keep.") {
+                                SelectAllButtons(allSelected: all.isSubset(of: chosen),
+                                                 noneSelected: all.isDisjoint(with: chosen),
+                                                 selectAll: { leftovers = all },
+                                                 deselectAll: { leftovers = [] })
+                            }
                             VStack(spacing: 0) {
                                 ForEach(app.leftovers) { leftover in leftoverRow(leftover, chosen: chosen, app: app) }
                             }
@@ -247,9 +253,17 @@ struct OrphansView: View {
                         .frame(maxWidth: .infinity)
                         .card()
                 } else {
-                    Label("Nothing is ticked for you: an app installed somewhere Sift can't see may still use this data.",
-                          systemImage: "info.circle")
-                        .foregroundStyle(.secondary)
+                    let all = Set(model.orphans.map(\.id))
+                    HStack(alignment: .center, spacing: 12) {
+                        Label("Nothing is ticked for you: an app installed somewhere Sift can't see may still use this data.",
+                              systemImage: "info.circle")
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 12)
+                        SelectAllButtons(allSelected: all.isSubset(of: chosen),
+                                         noneSelected: all.isDisjoint(with: chosen),
+                                         selectAll: { chosen = all },
+                                         deselectAll: { chosen = [] })
+                    }
                     VStack(spacing: 0) {
                         ForEach(model.orphans) { group in
                             HStack(spacing: 12) {

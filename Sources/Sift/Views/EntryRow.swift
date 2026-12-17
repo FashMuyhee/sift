@@ -137,9 +137,6 @@ struct PickedToolbar: ViewModifier {
         content.toolbar {
             if !model.picked.isEmpty {
                 ToolbarSpacer(.flexible)
-                ToolbarItem {
-                    Button("Deselect All") { withAnimation(.snappy) { model.picked.removeAll() } }
-                }
                 ToolbarItem(placement: .primaryAction) {
                     Button {
                         model.removePicked()
@@ -161,13 +158,18 @@ typealias ItemRow = EntryRow
 
 /// The biggest single files anywhere on the disk.
 struct LargestFiles: View {
+    @Environment(AppModel.self) private var model
     let files: [LocatedFile]
     @State private var limit = 10
 
     var body: some View {
+        let files = files.filter { !model.isTrashed($0.path) }
         if let biggest = files.first?.file.bytes {
             VStack(alignment: .leading, spacing: 10) {
-                SectionHeader(title: "Largest files", detail: "Single files that take the most room.")
+                SectionHeaderBar(title: "Largest files",
+                                 detail: "Single files that take the most room. Tick any to move them to the Trash.") {
+                    PickAllButtons(candidates: files.prefix(limit).map { PickCandidate(path: $0.path, bytes: $0.file.bytes) })
+                }
                 VStack(spacing: 2) {
                     ForEach(files.prefix(limit), id: \.path) { located in
                         EntryRow(
@@ -177,7 +179,8 @@ struct LargestFiles: View {
                             bytes: located.file.bytes,
                             fraction: Double(located.file.bytes) / Double(biggest),
                             tint: StorageCategory(kind: located.file.kind).color,
-                            folder: nil
+                            folder: nil,
+                            selectable: true
                         )
                     }
                     if files.count > limit {

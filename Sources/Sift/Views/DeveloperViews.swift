@@ -210,6 +210,10 @@ struct DevGroupView: View {
                 ScreenHeader(symbol: group.symbol, color: .orange, title: group.title, subtitle: group.blurb,
                              bytes: targets?.bytes ?? 0,
                              caption: "\(model.selectedBytes(in: group).formattedBytes) selected")
+                let items = targets?.targets ?? []
+                SectionHeaderBar(title: "\(items.count) items", detail: "Tick what to clean, or open an item to see inside.") {
+                    DevSelectAllButtons(targets: items)
+                }
                 VStack(spacing: 2) {
                     ForEach(targets?.targets ?? []) { target in
                         TargetRow(target: target)
@@ -282,6 +286,20 @@ struct SelectionBox: View {
     }
 }
 
+/// The select pair over developer items, counted by their leaves.
+private struct DevSelectAllButtons: View {
+    @Environment(AppModel.self) private var model
+    let targets: [DevTarget]
+
+    var body: some View {
+        let ids = targets.flatMap(\.leaves).map(\.id)
+        SelectAllButtons(allSelected: ids.allSatisfy(model.devSelection.contains),
+                         noneSelected: !ids.contains(where: model.devSelection.contains),
+                         selectAll: { model.setSelection(targets, to: true) },
+                         deselectAll: { model.setSelection(targets, to: false) })
+    }
+}
+
 // MARK: - One item
 
 struct DevTargetView: View {
@@ -336,11 +354,8 @@ struct DevTargetView: View {
 
     private func children(_ target: DevTarget) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                SectionHeader(title: "\(target.children.count) items", detail: "Largest first.")
-                Spacer()
-                Button("Select All") { model.setSelection([target], to: true) }
-                Button("Select None") { model.setSelection([target], to: false) }
+            SectionHeaderBar(title: "\(target.children.count) items", detail: "Largest first.") {
+                DevSelectAllButtons(targets: [target])
             }
             VStack(spacing: 2) {
                 ForEach(target.children) { child in

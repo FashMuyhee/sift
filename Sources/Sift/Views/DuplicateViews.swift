@@ -35,8 +35,14 @@ struct DuplicatesView: View {
                         .card()
                 case .found(let groups):
                     VStack(alignment: .leading, spacing: 10) {
-                        SectionHeader(title: "\(groups.count) sets of identical files",
-                                      detail: "Sift keeps one copy of each. Open a set to choose which.")
+                        let ids = Set(groups.map(\.id))
+                        SectionHeaderBar(title: "\(groups.count) sets of identical files",
+                                         detail: "Sift keeps one copy of each. Open a set to choose which.") {
+                            SelectAllButtons(allSelected: ids.isSubset(of: model.dupChosen),
+                                             noneSelected: ids.isDisjoint(with: model.dupChosen),
+                                             selectAll: { model.dupChosen.formUnion(ids) },
+                                             deselectAll: { model.dupChosen.subtract(ids) })
+                        }
                         VStack(spacing: 0) {
                             ForEach(groups) { group in DuplicateRow(group: group) }
                         }

@@ -12,6 +12,10 @@ struct FolderView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 header
+                SectionHeaderBar(title: "Contents",
+                                 detail: "Tick files or folders to move them to the Trash, or open a folder.") {
+                    PickAllButtons(candidates: entries.map { PickCandidate(path: $0.path, bytes: $0.bytes) })
+                }
                 VStack(spacing: 2) {
                     ForEach(entries) { entry in
                         EntryRow(
