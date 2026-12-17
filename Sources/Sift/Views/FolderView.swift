@@ -7,6 +7,8 @@ struct FolderView: View {
     let node: DirNode
 
     var body: some View {
+        // The node is patched in place by rescans and isn't observable: this redraws with the tree.
+        let _ = model.treeVersion
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 header
@@ -17,7 +19,7 @@ struct FolderView: View {
                             path: entry.path,
                             detail: entry.detail,
                             bytes: entry.bytes,
-                            fraction: Double(entry.bytes) / Double(max(node.totalBytes, 1)),
+                            fraction: Double(entry.bytes) / Double(max(shownBytes, 1)),
                             tint: entry.tint,
                             folder: entry.folder,
                             selectable: true
@@ -62,13 +64,24 @@ struct FolderView: View {
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 2) {
-                Text(node.totalBytes.formattedBytes)
+                Text(shownBytes.formattedBytes)
                     .font(.system(size: 26, weight: .bold, design: .rounded))
-                Text("\(node.totalFiles.formatted()) files")
+                    .contentTransition(.numericText())
+                Text(Self.files(node.totalFiles))
                     .foregroundStyle(.secondary)
             }
         }
         .padding(.horizontal, 6)
+    }
+
+    static func files(_ count: UInt64) -> String {
+        count == 1 ? "1 file" : "\(count.formatted()) files"
+    }
+
+    /// The total less anything just trashed from inside, until a rescan has the real figure.
+    private var shownBytes: UInt64 {
+        let gone = model.trashedBytes(under: node.path)
+        return node.totalBytes > gone ? node.totalBytes - gone : 0
     }
 
     private struct Entry: Identifiable {
@@ -87,7 +100,7 @@ struct FolderView: View {
         let folders = node.children.map { child in
             Entry(id: "d:" + child.name, name: child.name, path: prefix + child.name,
                   detail: child.status == .restricted ? "Not readable without Full Disk Access"
-                      : "\(child.totalFiles.formatted()) files",
+                      : Self.files(child.totalFiles),
                   bytes: child.totalBytes, tint: .accentColor,
                   folder: child.status == .restricted ? nil : child)
         }
@@ -96,7 +109,7 @@ struct FolderView: View {
                   detail: file.modified.formatted(.relative(presentation: .named)),
                   bytes: file.bytes, tint: StorageCategory(kind: file.kind).color, folder: nil)
         }
-        return (folders + files).filter { !model.trashedPaths.contains($0.path) }.sorted { $0.bytes > $1.bytes }
+        return (folders + files).filter { !model.isTrashed($0.path) }.sorted { $0.bytes > $1.bytes }
     }
 
     /// Files under the large-file threshold are only counted, not listed.

@@ -10,7 +10,7 @@ struct CategoryView: View {
 
     private var bytes: UInt64 { model.breakdown?[category] ?? 0 }
     private var items: [CategoryItem] {
-        (model.breakdown?.items[category] ?? []).filter { !model.trashedPaths.contains($0.node.path) }
+        (model.breakdown?.items[category] ?? []).filter { !model.isTrashed($0.node.path) }
     }
     /// Items in the Trash are already on their way out.
     private var selectable: Bool { category != .trash }

@@ -55,8 +55,11 @@ final class AppModel {
 
     /// Files and folders ticked on category and folder screens.
     var picked = PathSelection()
-    /// Moved to the Trash since the scan. Hidden from lists until a rescan catches up.
-    private(set) var trashedPaths: Set<String> = []
+    /// Moved to the Trash since the tree was last read (path → bytes). Hidden from lists and
+    /// taken off folder totals until a rescan catches up.
+    private(set) var trashed: [String: UInt64] = [:]
+    /// Goes up whenever the tree changes in place, so screens holding a `DirNode` redraw.
+    private(set) var treeVersion = 0
 
     /// Folders changed since the last scan, as FSEvents reports them.
     private(set) var pendingChanges = 0
@@ -91,7 +94,7 @@ final class AppModel {
         volume = VolumeInfo.of(path: "/")
         path = []
         picked.removeAll()
-        trashedPaths = []
+        trashed = [:]
 
         let scanner = DiskScanner()
         self.scanner = scanner
@@ -161,6 +164,7 @@ final class AppModel {
         apps = analysis.apps
         orphans = analysis.orphans
         lastScanDate = .now
+        treeVersion += 1
         volume = VolumeInfo.of(path: "/")
     }
 
@@ -182,6 +186,8 @@ final class AppModel {
         guard phase == .finished, let result, let watcher, !refreshing else { return startScan() }
         if case .searching = duplicateSearch { return } // the search is reading the tree
         let changes = watcher.take()
+        // Anything trashed before this point is in the re-read tree once it's applied.
+        let caughtUp = Set(trashed.keys)
         refreshing = true
         Task {
             let clock = ContinuousClock()
@@ -195,6 +201,7 @@ final class AppModel {
             let analysis = await Task.detached(priority: .userInitiated) { Self.analyze(updated) }.value
             withAnimation(.smooth) {
                 show(analysis, of: updated, keepingSelection: true)
+                for path in caughtUp { trashed[path] = nil }
                 pruneMissingDuplicates()
                 pendingChanges = watcher.pending.count
                 refreshing = false
@@ -208,8 +215,25 @@ final class AppModel {
         guard watcher != nil else { return }
         Task {
             try? await Task.sleep(for: .seconds(2))
+            // rescan() falls back to a full scan when called mid-refresh, so wait for quiet.
+            while refreshing || isSearchingDuplicates {
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+            guard phase == .finished, watcher != nil else { return }
             rescan()
         }
+    }
+
+    private var isSearchingDuplicates: Bool {
+        if case .searching = duplicateSearch { true } else { false }
+    }
+
+    func isTrashed(_ path: String) -> Bool { trashed[path] != nil }
+
+    /// Bytes trashed from inside this folder that the tree still counts.
+    func trashedBytes(under path: String) -> UInt64 {
+        let prefix = path == "/" ? "/" : path + "/"
+        return trashed.reduce(0) { $1.key.hasPrefix(prefix) ? $0 + $1.value : $0 }
     }
 
     func refreshVolume() {
@@ -375,11 +399,13 @@ final class AppModel {
         }
         apps.removeAll { removed.contains("app:" + $0.path) }
         orphans.removeAll { removed.contains("orphan:" + $0.bundleID) }
-        let trashed = removed.filter { $0.hasPrefix(PathSelection.idPrefix) }
-            .map { String($0.dropFirst(PathSelection.idPrefix.count)) }
-        if !trashed.isEmpty {
-            picked.remove(trashed)
-            trashedPaths.formUnion(trashed)
+        let trashedNow = record.entries.filter { $0.outcome == .removed && $0.id.hasPrefix(PathSelection.idPrefix) }
+        if !trashedNow.isEmpty {
+            for entry in trashedNow {
+                let path = String(entry.id.dropFirst(PathSelection.idPrefix.count))
+                picked.remove([path])
+                trashed[path] = entry.bytes
+            }
             refreshSoon()
         }
         store(record)
@@ -393,7 +419,7 @@ final class AppModel {
             self.store(updated)
             let restored = updated.entries.filter { $0.outcome == .restored }.flatMap(\.moves).map(\.original)
             if !restored.isEmpty {
-                trashedPaths.subtract(restored)
+                for path in restored { trashed[path] = nil }
                 refreshSoon()
             }
             if case .finished(let shown) = cleanupState, shown.id == record.id {
